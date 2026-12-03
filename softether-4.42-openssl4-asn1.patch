@@ -1,0 +1,223 @@
+diff -ruN a/src/Mayaqua/Encrypt.c b/src/Mayaqua/Encrypt.c
+--- a/src/Mayaqua/Encrypt.c	2026-12-03 04:57:13.847169988 +0100
++++ b/src/Mayaqua/Encrypt.c	2026-12-03 04:57:13.892815987 +0100
+@@ -2771,19 +2771,14 @@
+ 
+ 	// Set the Serial Number
+ 	s = X509_get_serialNumber(x509);
+-	OPENSSL_free(s->data);
+ 	if (serial == NULL)
+ 	{
+-		char zero = 0;
+-		s->data = OPENSSL_malloc(sizeof(char));
+-		Copy(s->data, &zero, sizeof(char));
+-		s->length = sizeof(char);
++		unsigned char zero = 0;
++		ASN1_STRING_set(s, &zero, sizeof(zero));
+ 	}
+ 	else
+ 	{
+-		s->data = OPENSSL_malloc(serial->size);
+-		Copy(s->data, serial->data, serial->size);
+-		s->length = serial->size;
++		ASN1_STRING_set(s, serial->data, serial->size);
+ 	}
+ 
+ 	/*
+@@ -2914,19 +2909,14 @@
+ 
+ 	// Set a Serial Number
+ 	s = X509_get_serialNumber(x509);
+-	OPENSSL_free(s->data);
+ 	if (serial == NULL)
+ 	{
+-		char zero = 0;
+-		s->data = OPENSSL_malloc(sizeof(char));
+-		Copy(s->data, &zero, sizeof(char));
+-		s->length = sizeof(char);
++		unsigned char zero = 0;
++		ASN1_STRING_set(s, &zero, sizeof(zero));
+ 	}
+ 	else
+ 	{
+-		s->data = OPENSSL_malloc(serial->size);
+-		Copy(s->data, serial->data, serial->size);
+-		s->length = serial->size;
++		ASN1_STRING_set(s, serial->data, serial->size);
+ 	}
+ 
+ 	// Extensions
+@@ -3155,24 +3145,7 @@
+ 		return false;
+ 	}
+ 	t = (ASN1_TIME *)asn1_time;
+-	if (t->data == NULL || t->length < sizeof(tmp))
+-	{
+-		t->data = OPENSSL_malloc(sizeof(tmp));
+-	}
+-	StrCpy((char *)t->data, t->length, tmp);
+-	t->length = StrLen(tmp);
+-
+-	if (t->length == 15)
+-	{
+-		// YYYYMMDDHHMMSSZ
+-		t->type = V_ASN1_GENERALIZEDTIME;
+-	}
+-	else
+-	{
+-		// YYMMDDHHMMSSZ
+-		t->type = V_ASN1_UTCTIME;
+-	}
+-	return true;
++	return ASN1_TIME_set_string(t, tmp) ? true : false;
+ }
+ 
+ // Convert the system time to a string
+@@ -3230,7 +3203,7 @@
+ 	}
+ 
+ 	t = (ASN1_TIME *)asn1_time;
+-	if (StrToSystem(s, (char *)t->data) == false)
++	if (StrToSystem(s, (char *)ASN1_STRING_get0_data(t)) == false)
+ 	{
+ 		return false;
+ 	}
+@@ -3913,11 +3886,11 @@
+ 	{
+ 		return NULL;
+ 	}
+-	if (data->type == V_ASN1_BMPSTRING)
++	if (ASN1_STRING_type(data) == V_ASN1_BMPSTRING)
+ 	{
+ 		unicode = true;
+ 	}
+-	if (data->type == V_ASN1_UTF8STRING || data->type == V_ASN1_T61STRING)
++	if (ASN1_STRING_type(data) == V_ASN1_UTF8STRING || ASN1_STRING_type(data) == V_ASN1_T61STRING)
+ 	{
+ 		is_utf_8 = true;
+ 	}
+@@ -4763,7 +4736,7 @@
+ 
+ 	// Get the Serial Number
+ 	s = X509_get_serialNumber(x509);
+-	x->serial = NewXSerial(s->data, s->length);
++	x->serial = NewXSerial((void *)ASN1_STRING_get0_data(s), ASN1_STRING_length(s));
+ 	if (x->serial == NULL)
+ 	{
+ 		char zero = 0;
+diff -ruN a/src/Mayaqua/Secure.c b/src/Mayaqua/Secure.c
+--- a/src/Mayaqua/Secure.c	2026-12-03 04:57:13.847846274 +0100
++++ b/src/Mayaqua/Secure.c	2026-12-03 04:57:13.893460463 +0100
+@@ -415,20 +415,22 @@
+ 	}
+ 
+ 	// Perform Signing
+-	size = 128;
+-	// First try with 1024 bit
+-	ret = sec->Api->C_Sign(sec->SessionId, hash, sizeof(hash), dst, &size);
+-	if (ret != CKR_OK && 128 < size && size <= 4096/8)
+ 	{
+-		// Retry with expanded bits
+-		ret = sec->Api->C_Sign(sec->SessionId, hash, sizeof(hash), dst, &size);
+-	}
+-	if (ret != CKR_OK || size == 0 || size > 4096/8)
+-	{
+-		// Failure
+-		sec->Error = SEC_ERROR_HARDWARE_ERROR;
+-		Debug("C_Sign Error: 0x%x  size:%d\n", ret, size);
+-		return false;
++		CK_ULONG sig_size = 128;
++		// First try with 1024 bit
++		ret = sec->Api->C_Sign(sec->SessionId, hash, sizeof(hash), dst, &sig_size);
++		if (ret != CKR_OK && 128 < sig_size && sig_size <= 4096/8)
++		{
++			// Retry with expanded bits
++			ret = sec->Api->C_Sign(sec->SessionId, hash, sizeof(hash), dst, &sig_size);
++		}
++		if (ret != CKR_OK || sig_size == 0 || sig_size > 4096/8)
++		{
++			// Failure
++			sec->Error = SEC_ERROR_HARDWARE_ERROR;
++			Debug("C_Sign Error: 0x%x  size:%lu\n", ret, sig_size);
++			return false;
++		}
+ 	}
+ 
+ 	return true;
+@@ -474,7 +476,7 @@
+ 	UINT key_type = CKK_RSA;
+ 	CK_BBOOL b_true = true, b_false = false, b_private_obj = private_obj;
+ 	UINT obj_class = CKO_PRIVATE_KEY;
+-	UINT object;
++	CK_OBJECT_HANDLE object;
+ 	UINT ret;
+ 	BUF *b;
+ 	RSA *rsa;
+@@ -716,7 +718,7 @@
+ 	UCHAR value[4096];
+ 	UINT ret;
+ 	BUF *b;
+-	UINT object;
++	CK_OBJECT_HANDLE object;
+ 	CK_ATTRIBUTE a[] =
+ 	{
+ 		{CKA_SUBJECT,			subject,		0},			// 0
+@@ -1264,7 +1266,7 @@
+ LIST *EnumSecObject(SECURE *sec)
+ {
+ 	CK_BBOOL b_true = true, b_false = false;
+-	UINT objects[MAX_OBJ];
++	CK_OBJECT_HANDLE objects[MAX_OBJ];
+ 	UINT i;
+ 	UINT ret;
+ 	LIST *o;
+@@ -1273,7 +1275,7 @@
+ 	{
+ 		{CKA_TOKEN,		&b_true,		sizeof(b_true)},
+ 	};
+-	UINT num_objects = MAX_OBJ;
++	CK_ULONG num_objects = MAX_OBJ;
+ 	// Validate arguments
+ 	if (sec == NULL)
+ 	{
+@@ -1389,7 +1391,7 @@
+ {
+ 	UINT object_class = CKO_DATA;
+ 	CK_BBOOL b_true = true, b_false = false, b_private_obj = private_obj;
+-	UINT object;
++	CK_OBJECT_HANDLE object;
+ 	CK_ATTRIBUTE a[] =
+ 	{
+ 		{CKA_TOKEN,		&b_true,		sizeof(b_true)},
+@@ -1713,7 +1715,7 @@
+ bool OpenSecSession(SECURE *sec, UINT slot_number)
+ {
+ 	UINT err = 0;
+-	UINT session;
++	CK_SESSION_HANDLE session;
+ 	// Validate arguments
+ 	if (sec == NULL)
+ 	{
+@@ -1835,7 +1837,7 @@
+ 		return NULL;
+ 	}
+ 
+-	sec->SlotIdList = (UINT *)ZeroMalloc(sizeof(UINT) * sec->NumSlot);
++	sec->SlotIdList = ZeroMalloc(sizeof(*sec->SlotIdList) * sec->NumSlot);
+ 
+ 	if (sec->Api->C_GetSlotList(TRUE, sec->SlotIdList, &sec->NumSlot) != CKR_OK)
+ 	{
+diff -ruN a/src/Mayaqua/Secure.h b/src/Mayaqua/Secure.h
+--- a/src/Mayaqua/Secure.h	2026-12-03 04:57:13.847645222 +0100
++++ b/src/Mayaqua/Secure.h	2026-12-03 04:57:13.893258361 +0100
+@@ -157,8 +157,8 @@
+ 	UINT Error;								// The error that last occurred
+ 	struct CK_FUNCTION_LIST *Api;			// API
+ 	bool Initialized;						// Initialization flag
+-	UINT NumSlot;							// The number of slots
+-	UINT *SlotIdList;						// Slot ID list
++	unsigned long NumSlot;					// The number of slots
++	unsigned long *SlotIdList;				// Slot ID list
+ 	bool SessionCreated;					// Session creation flags
+ 	UINT SessionId;							// Session ID
+ 	UINT SessionSlotNumber;					// Slot ID of the session
